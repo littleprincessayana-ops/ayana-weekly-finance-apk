@@ -25,36 +25,74 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             /usr/local/lib/android/sdk
-          key: ayana-apk-cache-v1-${{ hashFiles('**/*.gradle', 'gradle-app.setting') }}
+          key: ayana-apk-v2-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
           restore-keys: |
+            ayana-apk-v2-
             ayana-apk-cache-v1-
 
-      - name: Install Android SDK 34
+      - name: Setup Android SDK & Gradle Auto-Recovery
         run: |
+          set -e
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
-          if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
-            SDKMANAGER=$(find /usr/local/lib/android/sdk -name "sdkmanager" -type f 2>/dev/null | head -n 1)
-            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
+            for attempt in 1 2 3; do
+              if yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"; then
+                break
+              fi
+              echo "SDK download attempt $attempt failed, retrying in 15s..."
+              sleep 15
+            done
           fi
 
-      - name: Install Gradle 8.7
-        run: |
           if [ ! -x "/opt/gradle/gradle-8.7/bin/gradle" ]; then
             curl -sL --retry 5 --retry-delay 5 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
-            sudo unzip -q gradle.zip -d /opt/gradle
+            sudo unzip -q -o gradle.zip -d /opt/gradle
           fi
-          echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
 
-      - name: Build Debug APK
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/repo_priority.gradle
+          allprojects {
+              buildscript {
+                  repositories {
+                      google()
+                      mavenCentral()
+                      gradlePluginPortal()
+                  }
+              }
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+      - name: Build Debug APK with Self-Healing Retry
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
-          for i in 1 2 3; do
-            /opt/gradle/gradle-8.7/bin/gradle assembleDebug --no-daemon --rerun-tasks && exit 0
-            echo "Attempt $i hit a transient error, waiting 20s before retry..."
-            sleep 20
+          GRADLE_BIN=/opt/gradle/gradle-8.7/bin/gradle
+
+          for attempt in 1 2 3 4; do
+            echo "=== Build attempt $attempt ==="
+            if [ "$attempt" -eq 1 ]; then
+              "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1 && exit 0
+            elif grep -qE "429|Too Many Requests|Connection reset|SocketTimeoutException|Could not GET" build.log 2>/dev/null; then
+              WAIT_SEC=$((attempt * 25))
+              echo "Detected rate-limit/network issue (429/timeout). Auto-waiting ${WAIT_SEC}s before retry..."
+              sleep "$WAIT_SEC"
+              "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1 && exit 0
+            else
+              echo "Trying offline cached build fallback..."
+              "$GRADLE_BIN" assembleDebug --no-daemon --offline > build.log 2>&1 && exit 0
+            fi
+            cat build.log | tail -n 30
           done
+
+          echo "Final build failed, showing last 40 lines:"
+          cat build.log | tail -n 40
           exit 1
 
       - name: Upload APK Artifact
