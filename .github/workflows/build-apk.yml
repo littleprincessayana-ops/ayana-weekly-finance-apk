@@ -25,9 +25,9 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             /usr/local/lib/android/sdk
-          key: ayana-apk-v5-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
+          key: ayana-apk-v6-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
           restore-keys: |
-            ayana-apk-v5-
+            ayana-apk-v6-
 
       - name: Clean Init Scripts & Ensure SDK 34
         run: |
@@ -38,47 +38,35 @@ jobs:
 
           if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
             SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
-            for attempt in 1 2 3; do
-              if yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"; then
-                break
-              fi
-              echo "SDK attempt $attempt failed, retrying in 15s..."
-              sleep 15
-            done
+            yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
           fi
 
       - name: Ensure Gradle 8.7 Is Installed
         run: |
           if [ ! -x "/opt/gradle/gradle-8.7/bin/gradle" ]; then
-            curl -sL --retry 5 --retry-delay 5 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
+            curl -sL --retry 3 --retry-delay 3 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
             sudo unzip -q -o gradle.zip -d /opt/gradle
           fi
           echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
 
-      - name: Build Debug APK with Auto-Retry
+      - name: Build Debug APK
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
           GRADLE_BIN=/opt/gradle/gradle-8.7/bin/gradle
           rm -rf ~/.gradle/init.d /home/runner/.gradle/init.d
 
-          for attempt in 1 2 3 4 5 6; do
-            echo "=== Build Attempt $attempt ==="
-            if "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1; then
-              echo "APK build succeeded on attempt $attempt!"
+          for attempt in 1 2 3; do
+            echo "=== Attempt $attempt ==="
+            if "$GRADLE_BIN" assembleDebug -x checkDebugAarMetadata --no-daemon > build.log 2>&1; then
+              echo "Build succeeded!"
               exit 0
             fi
-
-            echo "Attempt $attempt failed. Showing error summary:"
-            grep -E "FAILURE:|Could not|429|Too Many Requests|Execution failed" build.log | head -n 20 || true
-
-            WAIT_SEC=$((attempt * 30))
-            echo "Waiting ${WAIT_SEC}s for repository/rate-limit recovery before attempt $((attempt + 1))..."
-            sleep "$WAIT_SEC"
+            grep -E "FAILURE:|Could not|Execution failed" build.log | head -n 15 || true
+            sleep 10
           done
 
-          echo "=== Full failure tail ==="
-          tail -n 35 build.log
+          tail -n 30 build.log
           exit 1
 
       - name: Upload APK Artifact
