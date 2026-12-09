@@ -25,16 +25,18 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             /usr/local/lib/android/sdk
-          key: ayana-apk-v2-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
+          key: ayana-apk-v4-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
           restore-keys: |
-            ayana-apk-v2-
-            ayana-apk-cache-v1-
+            ayana-apk-v4-
 
-      - name: Setup Android SDK & Gradle Auto-Recovery
+      - name: Clean Conflicting Init Scripts & Ensure SDK 34
         run: |
           set -e
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
+
+          # Remove any conflicting init scripts automatically
+          rm -rf ~/.gradle/init.d /home/runner/.gradle/init.d
 
           if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
             SDKMANAGER=$(find "$ANDROID_HOME" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
@@ -42,57 +44,56 @@ jobs:
               if yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-34" "build-tools;34.0.0"; then
                 break
               fi
-              echo "SDK download attempt $attempt failed, retrying in 15s..."
+              echo "SDK setup attempt $attempt failed, retrying in 15s..."
               sleep 15
             done
           fi
 
+      - name: Ensure Gradle 8.7 Is Installed
+        run: |
           if [ ! -x "/opt/gradle/gradle-8.7/bin/gradle" ]; then
             curl -sL --retry 5 --retry-delay 5 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
             sudo unzip -q -o gradle.zip -d /opt/gradle
           fi
+          echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
 
-          mkdir -p ~/.gradle/init.d
-          cat << 'EOF' > ~/.gradle/init.d/repo_priority.gradle
-          allprojects {
-              buildscript {
-                  repositories {
-                      google()
-                      mavenCentral()
-                      gradlePluginPortal()
-                  }
-              }
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          EOF
-
-      - name: Build Debug APK with Self-Healing Retry
+      - name: Build Debug APK with Auto-Fix & Retry
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
           GRADLE_BIN=/opt/gradle/gradle-8.7/bin/gradle
 
-          for attempt in 1 2 3 4; do
-            echo "=== Build attempt $attempt ==="
-            if [ "$attempt" -eq 1 ]; then
-              "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1 && exit 0
-            elif grep -qE "429|Too Many Requests|Connection reset|SocketTimeoutException|Could not GET" build.log 2>/dev/null; then
-              WAIT_SEC=$((attempt * 25))
-              echo "Detected rate-limit/network issue (429/timeout). Auto-waiting ${WAIT_SEC}s before retry..."
-              sleep "$WAIT_SEC"
-              "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1 && exit 0
-            else
-              echo "Trying offline cached build fallback..."
-              "$GRADLE_BIN" assembleDebug --no-daemon --offline > build.log 2>&1 && exit 0
+          for attempt in 1 2 3 4 5; do
+            # Auto-clean init scripts before every attempt so they never block builds
+            rm -rf ~/.gradle/init.d /home/runner/.gradle/init.d
+
+            echo "=== Auto-Build Attempt $attempt ==="
+            if "$GRADLE_BIN" assembleDebug --no-daemon > build.log 2>&1; then
+              echo "APK build succeeded on attempt $attempt!"
+              exit 0
             fi
-            cat build.log | tail -n 30
+
+            echo "Attempt $attempt encountered an issue. Auto-diagnosing..."
+            if grep -qE "init\.d|repo_priority|prefer settings repositories" build.log 2>/dev/null; then
+              echo "Detected init script repository conflict -> cleaning init.d and retrying..."
+              rm -rf ~/.gradle/init.d /home/runner/.gradle/init.d
+              sleep 5
+            elif grep -qE "429|Too Many Requests|Connection reset|SocketTimeoutException|Could not GET|Could not resolve" build.log 2>/dev/null; then
+              WAIT_SEC=$((attempt * 25))
+              echo "Detected transient network/rate-limit issue -> waiting ${WAIT_SEC}s and retrying..."
+              sleep "$WAIT_SEC"
+            else
+              echo "Trying offline cached build..."
+              if "$GRADLE_BIN" assembleDebug --no-daemon --offline > build.log 2>&1; then
+                echo "APK build succeeded offline!"
+                exit 0
+              fi
+              sleep 10
+            fi
           done
 
-          echo "Final build failed, showing last 40 lines:"
-          cat build.log | tail -n 40
+          echo "=== Last 40 lines of build.log ==="
+          tail -n 40 build.log
           exit 1
 
       - name: Upload APK Artifact
