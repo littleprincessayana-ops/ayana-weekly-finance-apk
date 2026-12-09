@@ -30,6 +30,12 @@ android {
     }
 }
 
+androidComponents {
+    beforeVariants(selector().withBuildType("debug")) { variantBuilder ->
+        variantBuilder.enable = true
+    }
+}
+
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
 }
