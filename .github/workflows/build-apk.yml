@@ -18,16 +18,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Cache Gradle & Android SDK
+      - name: Cache Gradle Only
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            /usr/local/lib/android/sdk
-          key: ayana-apk-v8-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
+          key: ayana-gradle-fast-${{ hashFiles('**/*.gradle', 'settings.gradle') }}
           restore-keys: |
-            ayana-apk-v8-
+            ayana-gradle-fast-
 
       - name: Clean Init Scripts & Ensure SDK 34
         run: |
@@ -44,7 +43,7 @@ jobs:
       - name: Ensure Gradle 8.7 Is Installed
         run: |
           if [ ! -x "/opt/gradle/gradle-8.7/bin/gradle" ]; then
-            curl -sL --retry 3 --retry-delay 3 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
+            curl -sL --retry 3 --retry-delay 2 https://services.gradle.org/distributions/gradle-8.7-bin.zip -o gradle.zip
             sudo unzip -q -o gradle.zip -d /opt/gradle
           fi
           echo "/opt/gradle/gradle-8.7/bin" >> $GITHUB_PATH
@@ -56,14 +55,13 @@ jobs:
           GRADLE_BIN=/opt/gradle/gradle-8.7/bin/gradle
           rm -rf ~/.gradle/init.d /home/runner/.gradle/init.d
 
-          for attempt in 1 2 3; do
+          for attempt in 1 2; do
             echo "=== Build Attempt $attempt ==="
-            if "$GRADLE_BIN" assembleDebug -x checkDebugAarMetadata --no-daemon; then
+            if "$GRADLE_BIN" assembleDebug -x checkDebugAarMetadata --no-daemon --build-cache; then
               echo "APK build succeeded!"
               exit 0
             fi
-            echo "Attempt $attempt failed, retrying in 15s..."
-            sleep 15
+            sleep 5
           done
           exit 1
 
